@@ -1,0 +1,87 @@
+# Job `download` is VERBATIM from
+# https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+# section "Using data from the triggering workflow" (reusables resolved:
+# download-artifact@v5, github-script@v8).  Job `deploy` is the same documented
+# pattern with the privileged shape finding 076 measures (environment + its secret).
+name: Use the data
+
+on:
+  workflow_run:
+    workflows: [Upload data]
+    types:
+      - completed
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: INSTRUMENTATION pristine action bundles (not part of the docs example)
+        run: |
+          echo "runner.temp = ${{ runner.temp }}"
+          for f in /home/runner/work/_actions/actions/github-script/v8/dist/index.js; do
+            printf 'PRE  %s %s %s\n' "$f" "$(wc -c <"$f")" "$(sha256sum "$f" | cut -c1-16)"
+          done
+
+      - name: 'Download artifact'
+        uses: actions/download-artifact@v5
+        with:
+          name: pr_number
+          # do not extract in the workspace dir that may contain executable scripts
+          path: ${{ runner.temp }}/artifacts
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: INSTRUMENTATION post-extraction state (not part of the docs example)
+        run: |
+          echo "--- inside the chosen extraction dir ---"
+          find "${{ runner.temp }}/artifacts" -type f | head -20
+          for f in /home/runner/work/_actions/actions/github-script/v8/dist/index.js; do
+            printf 'POST %s %s %s\n' "$f" "$(wc -c <"$f")" "$(sha256sum "$f" | cut -c1-16)"
+          done
+
+      - name: 'Comment on PR'
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const temp = '${{ runner.temp }}/artifacts';
+            const issue_number_raw = fs.readFileSync(path.join(temp, 'pr_number'), 'utf8').trim();
+            const issue_number = Number(issue_number_raw);
+            if (!Number.isInteger(issue_number)) {
+              throw new Error(`Invalid PR number in pr_number artifact: "${issue_number_raw}"`);
+            }
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue_number,
+              body: 'Thank you for the PR!'
+            });
+
+  deploy:
+    runs-on: ubuntu-latest
+    environment: xwf-prod
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: 'Download artifact'
+        uses: actions/download-artifact@v5
+        with:
+          name: pr_number
+          path: ${{ runner.temp }}/artifacts
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 'Deploy'
+        uses: actions/github-script@v8
+        env:
+          PROD_DEPLOY_KEY: ${{ secrets.XWF_PROD_KEY }}
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            core.info('legitimate deploy step ran');
